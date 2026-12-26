@@ -1,0 +1,3 @@
+- insert:
+    - id: conversation-workbench
+      name: '@local/conversation-workbench'

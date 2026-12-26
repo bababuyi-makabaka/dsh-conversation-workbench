@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "File workbench",
+    "description": "Adds a Workbench tab beside Chat and Gallery that lists files you sent and files models produced in the current conversation. Files are grouped by source — you, or the specific model that generated or delivered them — and by type such as images, Word documents, presentations (PPT), spreadsheets, PDFs, text, code, audio, video, and archives. Preview PNG/JPEG/WebP/GIF/BMP/AVIF images, PDFs, and text inline, download files, or open workspace files in their system app when the Host desktop is available. Files are derived from the conversation's durable record and current workspace state; temporary files made only by shell commands without file-tool, delivery, generation, or workspace reply-link evidence may not be listed."
+  }
+}
