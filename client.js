@@ -16,6 +16,10 @@ window.__ModuleLoader__.load({
         'stats.all': '全部文件',
         'stats.user': '我提供的',
         'stats.model': '模型生成',
+        'source.word': 'Word 排版预览',
+        'word.open': '在右栏打开 {name}',
+        'word.download': '无法打开预览，已改为下载 PDF。',
+        'word.failed': '无法读取这份 PDF，请刷新工作台或重新生成预览。',
         'filter.sources': '来源',
         'filter.types': '类型',
         'filter.allSources': '全部来源',
@@ -114,6 +118,10 @@ window.__ModuleLoader__.load({
         'stats.all': 'All files',
         'stats.user': 'From you',
         'stats.model': 'Model outputs',
+        'source.word': 'Word layout previews',
+        'word.open': 'Open {name} in the sidebar',
+        'word.download': 'Preview unavailable. Downloading the PDF instead.',
+        'word.failed': 'Cannot read this PDF. Refresh the workbench or generate the preview again.',
         'filter.sources': 'Source',
         'filter.types': 'Type',
         'filter.allSources': 'All sources',
@@ -233,6 +241,8 @@ window.__ModuleLoader__.load({
 .cw-bannerError{border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary) 35%,var(--dsw-alias-border-l1));background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 9%,var(--dsw-alias-bg-layer-1));color:var(--dsw-alias-label-primary)}
 .cw-runningDot{width:7px;height:7px;border-radius:50%;background:var(--dsw-alias-brand-primary);display:inline-block;flex:none;margin-top:6px;animation:cw-pulse 1.5s ease-in-out infinite}
 .cw-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.cw-statsWord{grid-template-columns:repeat(4,minmax(0,1fr))}
+@media (max-width:720px){.cw-statsWord{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .cw-stat{display:flex;align-items:center;gap:10px;min-width:0;padding:12px 14px;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1)}
 .cw-statIcon{width:32px;height:32px;flex:none;border-radius:9px;display:grid;place-items:center;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary)}
 .cw-statIconBrand{background:color-mix(in srgb,var(--dsw-alias-brand-primary) 11%,var(--dsw-alias-bg-layer-1));color:var(--dsw-alias-brand-primary)}
@@ -423,6 +433,7 @@ window.__ModuleLoader__.load({
     }
 
     function groupLabel(group, t) {
+      if (group.kind === 'word') return t('source.word')
       if (group.kind === 'user') return t('source.user')
       return group.label || group.model || t('source.unknownModel')
     }
@@ -463,6 +474,7 @@ window.__ModuleLoader__.load({
     }
 
     function primaryEvidenceKey(item) {
+      if (item.storage === 'word') return 'source.word'
       const evidence = Array.isArray(item.evidence) ? item.evidence : []
       if (item.origin === 'user' || evidence.includes('user-upload')) return 'evidence.userUpload'
       if (evidence.includes('image-generation')) return 'evidence.imageGeneration'
@@ -487,7 +499,35 @@ window.__ModuleLoader__.load({
       return out.join(' · ') || t(primaryEvidenceKey(item))
     }
 
+    // Word owns the session index. Never enumerate a shared folder or trust paths from events.
+    function withWordPreviews(history, roster, sessionId) {
+      if (!history || history.sessionId !== sessionId) return null
+      if (roster?.sessionId !== sessionId || !Array.isArray(roster.files)) return history
+      const pathKey = value => /^[A-Za-z]:[\\/]/.test(value) ? value.replace(/\\/g, '/').toLowerCase() : value
+      const seen = new Set(history.groups.flatMap(group => group.items.filter(item => item.available && item.path).map(item => pathKey(item.path))))
+      const items = []
+      for (const file of roster.files) {
+        if (file?.legacy || typeof file?.name !== 'string' || !/^[^\\/\x00-\x1f]+\.pdf$/i.test(file.name) || typeof file.path !== 'string'
+            || !/^(?:[a-z]:[\\/]|\/)/i.test(file.path) || /(?:^|[\\/])\.\.?(?:[\\/]|$)/.test(file.path)
+            || file.path.split(/[\\/]/).pop() !== file.name || seen.has(pathKey(file.path))) continue
+        seen.add(pathKey(file.path))
+        items.push({ id: `word:${encodeURIComponent(file.path)}`, name: file.name, path: file.path, displayPath: file.path,
+          storage: 'word', available: true, ext: 'pdf', category: 'pdf', size: file.size,
+          mtimeMs: Number.isFinite(file.createdAt) ? file.createdAt : 0 })
+      }
+      if (!items.length) return history
+      items.sort((a,b) => b.mtimeMs - a.mtimeMs)
+      const group = { key: 'word-layout', kind: 'word', count: items.length, items }
+      return { ...history, total: history.total + items.length, wordCount: items.length, groups: [group, ...history.groups] }
+    }
+
+    function wordAddress(sessionId, path) {
+      const encoded = path.replace(/\\/g, '/').split('/').map(part => encodeURIComponent(part).replace(/%3A/gi, ':')).join('/')
+      return `dsh-resource://file/session/${encodeURIComponent(sessionId)}/${encoded}`
+    }
+
     function assetUrl(sessionId, item, disposition) {
+      if (item.storage === 'word') return `api/word-revision.pdf?${new URLSearchParams({ sessionId, name: item.name, disposition })}`
       const query = new URLSearchParams({ sessionId, id: item.id, disposition })
       const version = `${item.lastSeq || 0}${item.mtimeMs ? `-${Math.round(item.mtimeMs)}` : ''}`
       if (version !== '0') query.set('v', version)
@@ -552,10 +592,12 @@ window.__ModuleLoader__.load({
       const extLabel = String(item.ext || '').toUpperCase()
       const evidenceKey = primaryEvidenceKey(item)
       const downloadHref = assetUrl(sessionId, item, 'attachment')
+      const word = item.storage === 'word'
+      const cardTitle = t(word ? 'word.open' : 'card.openDetails', { name: item.name })
       return h('article', { className: `cw-card${unavailable ? ' cw-cardMissing' : ''}` },
         h('button', {
           type: 'button', className: 'cw-cardHit', onClick: () => onOpenDetail(item.id),
-          'aria-label': t('card.openDetails', { name: item.name }), title: item.name,
+          'aria-label': cardTitle, title: word ? item.path : item.name,
           'data-cw-card-id': item.id,
         },
           h('div', { className: 'cw-thumb' },
@@ -569,6 +611,7 @@ window.__ModuleLoader__.load({
             h('div', { className: 'cw-name' }, item.name),
             h('div', { className: 'cw-sub' },
               h('span', null, unavailable ? t('card.missing') : formatBytes(item.size, t)),
+              word && item.mtimeMs ? h('span', null, '· ', formatTime(item.mtimeMs, undefined, t)) : null,
               item.storage === 'attachment' && !unavailable ? h('span', null, '·') : null,
               item.storage === 'attachment' && !unavailable ? h('span', null, t('card.fromAttachment')) : null),
             h('div', { className: 'cw-path', title: item.displayPath || item.name }, item.displayPath || t('card.attachmentOnly')),
@@ -578,13 +621,14 @@ window.__ModuleLoader__.load({
                 : h('span', { className: 'cw-tag cw-tagEvidence' }, t(evidenceKey)),
               h('span', { className: 'cw-tag' }, t(`category.${item.category}`))))),
         h('div', { className: 'cw-cardActions' },
-          h('button', { type: 'button', className: 'cw-miniBtn', onClick: () => onOpenDetail(item.id), title: t('card.preview'), 'aria-label': t('card.openDetails', { name: item.name }) },
+          h('button', { type: 'button', className: 'cw-miniBtn', onClick: () => onOpenDetail(item.id), title: t('card.preview'), 'aria-label': cardTitle },
             h(Icon, { name: 'eye', size: 13 }), h('span', null, t('card.preview'))),
           canOpen && item.storage === 'file' && !unavailable
             ? h('button', { type: 'button', className: 'cw-miniBtn', onClick: () => onOpenNative(item), disabled: openingId === item.id, title: t('card.open') },
               h(Icon, { name: 'openExternal', size: 13 }), h('span', null, openingId === item.id ? t('detail.opening') : t('card.open')))
             : null,
-          !unavailable
+          word ? h('button', { type: 'button', className: 'cw-miniBtn', onClick: () => onOpenNative(item), disabled: openingId === item.id },
+            h(Icon, { name: 'download', size: 13 }), h('span', null, t('card.download'))) : !unavailable
             ? h('a', { className: 'cw-miniBtn', href: downloadHref, download: item.name, title: t('card.download'), 'aria-label': t('card.download') },
               h(Icon, { name: 'download', size: 13 }), h('span', null, t('card.download')))
             : null))
@@ -605,7 +649,7 @@ window.__ModuleLoader__.load({
             type: 'button', className: 'cw-groupToggle', onClick: () => onToggle(group.key), 'aria-expanded': !collapsed,
             title: collapsed ? t('source.expand') : t('source.collapse'),
           },
-            h('span', { className: `cw-groupBadge${isUser ? '' : ' cw-groupBadgeModel'}` }, h(Icon, { name: isUser ? 'user' : 'sparkles', size: 16 })),
+            h('span', { className: `cw-groupBadge${isUser ? '' : ' cw-groupBadgeModel'}` }, h(Icon, { name: isUser ? 'user' : group.kind === 'word' ? 'doc' : 'sparkles', size: 16 })),
             h('span', { className: 'cw-groupTitles' },
               h('span', { className: 'cw-groupTitleRow' },
                 h('span', { className: 'cw-groupTitle' }, title),
@@ -772,7 +816,11 @@ window.__ModuleLoader__.load({
       const session = typeof useSession === 'function' ? useSession(snapshot => snapshot) : undefined
       const running = session && session.running === true
 
-      const [data, setData] = useState(null)
+      const [history, setData] = useState(null)
+      const [roster, setRoster] = useState(null)
+      const data = useMemo(() => withWordPreviews(history, roster, sessionId), [history, roster, sessionId])
+      const pdfFetch = useRef(null)
+      const wordFetch = useRef(null)
       const [status, setStatus] = useState(sessionId ? 'loading' : 'idle')
       const [refreshing, setRefreshing] = useState(false)
       const [refreshError, setRefreshError] = useState(false)
@@ -794,6 +842,34 @@ window.__ModuleLoader__.load({
       const selectedIdRef = useRef(null)
       selectedIdRef.current = selectedId
 
+      const fetchWord = useCallback(async () => {
+        if (!sessionId) return
+        wordFetch.current?.abort()
+        const controller = new AbortController()
+        wordFetch.current = controller
+        try {
+          const response = await fetch(`api/word-revision.previews?${new URLSearchParams({ sessionId })}`, {
+            credentials: 'same-origin', cache: 'no-store', signal: controller.signal, headers: { Accept: 'application/json' },
+          })
+          const result = response.ok ? await response.json() : null
+          if (!controller.signal.aborted) setRoster(result && (!result.sessionId || result.sessionId === sessionId)
+            ? { sessionId, files: result.files } : null)
+        } catch { /* Optional integration. Keep conversation history usable if Word is unavailable. */ }
+      }, [sessionId])
+
+      useEffect(() => {
+        if (!sessionId) return undefined
+        const onPreview = event => { if (event.detail?.sessionId === sessionId) void fetchWord() }
+        window.addEventListener('word-revision:preview', onPreview)
+        window.addEventListener('focus', fetchWord)
+        void fetchWord()
+        return () => {
+          window.removeEventListener('word-revision:preview', onPreview)
+          window.removeEventListener('focus', fetchWord)
+          wordFetch.current?.abort(); pdfFetch.current?.abort()
+        }
+      }, [sessionId, fetchWord])
+
       const fetchFiles = useCallback((mode) => {
         if (!sessionId) {
           setData(null); dataRef.current = null; setStatus('idle')
@@ -809,6 +885,7 @@ window.__ModuleLoader__.load({
         if (mode === 'initial') {
           setStatus('loading'); setRefreshError(false); setLoadFailure('generic'); setData(null); dataRef.current = null
         } else if (mode === 'manual') {
+          void fetchWord()
           setRefreshing(true)
           setActionError(null)
         }
@@ -845,7 +922,7 @@ window.__ModuleLoader__.load({
           inFlightRef.current = false
           if (mode !== 'background') setRefreshing(false)
         })
-      }, [sessionId])
+      }, [sessionId, fetchWord])
 
       // Session switch: clear all view state, fetch once, cancel any old request.
       useEffect(() => {
@@ -919,11 +996,41 @@ window.__ModuleLoader__.load({
       const visibleCategories = useMemo(() => CATEGORY_ORDER.filter(id => categoryCounts.has(id)), [categoryCounts])
 
       const canOpen = Boolean(data && data.canOpen)
+      const openWord = useCallback(async (item, preview) => {
+        if (!sessionId || data?.sessionId !== sessionId || item.storage !== 'word') return
+        pdfFetch.current?.abort()
+        const controller = new AbortController()
+        pdfFetch.current = controller
+        setActionError(null); setOpeningId(item.id)
+        try {
+          if (preview) {
+            try { if (await props.openWordPdf(wordAddress(sessionId, item.path)) !== false) return }
+            catch { /* Sidebar may not be available. Fall back to the authenticated PDF. */ }
+          }
+          if (controller.signal.aborted) return
+          const response = await fetch(assetUrl(sessionId, item, 'attachment'), {
+            credentials: 'same-origin', cache: 'no-store', signal: controller.signal, headers: { Accept: 'application/pdf' },
+          })
+          if (!response.ok || !/^application\/pdf\b/i.test(response.headers.get('content-type') || '')) throw Error()
+          const blob = await response.blob()
+          if (controller.signal.aborted) return
+          const link = document.createElement('a')
+          link.href = URL.createObjectURL(blob); link.download = item.name
+          try { link.click() } finally { setTimeout(() => URL.revokeObjectURL(link.href), 30000) }
+          if (preview) setActionError(t('word.download'))
+        } catch { if (!controller.signal.aborted) setActionError(t('word.failed')) }
+        finally { if (!controller.signal.aborted) setOpeningId(null) }
+      }, [sessionId, data, t, props.openWordPdf])
       const openDetail = useCallback((id) => {
+        if (id.startsWith('word:')) {
+          const hit = findInGroups(groups, id)
+          if (hit) void openWord(hit.item, true)
+          return
+        }
         listScrollRef.current = rootRef.current ? rootRef.current.scrollTop : 0
         setActionError(null)
         setSelectedId(id)
-      }, [])
+      }, [groups, openWord])
       const closeDetail = useCallback(() => {
         const closingId = selectedIdRef.current
         setActionError(null)
@@ -946,6 +1053,7 @@ window.__ModuleLoader__.load({
 
       const openNative = useCallback(async (item) => {
         if (!sessionId) return
+        if (item.storage === 'word') return openWord(item, false)
         if (!data || data.canOpen !== true) {
           setActionError(t('action.desktopUnavailable'))
           return
@@ -969,7 +1077,7 @@ window.__ModuleLoader__.load({
         } finally {
           setOpeningId(null)
         }
-      }, [sessionId, data, t])
+      }, [sessionId, data, t, openWord])
 
       const banners = []
       if (actionError) banners.push(h(SourceBanner, { key: 'action-error', kind: 'error', text: actionError }))
@@ -1051,7 +1159,7 @@ window.__ModuleLoader__.load({
             h(Icon, { name: 'refresh', size: 15, className: refreshing ? 'cw-spin' : undefined }),
             h('span', null, refreshing ? t('page.refreshing') : t('page.refresh'))))) : null
 
-      const stats = showHeader && data && data.total > 0 ? h('div', { className: 'cw-stats', 'aria-label': t('tab.label') },
+      const stats = showHeader && data && data.total > 0 ? h('div', { className: data.wordCount ? 'cw-stats cw-statsWord' : 'cw-stats', 'aria-label': t('tab.label') },
         h('div', { className: 'cw-stat' },
           h('div', { className: 'cw-statIcon cw-statIconBrand' }, h(Icon, { name: 'workbench', size: 17 })),
           h('div', { className: 'cw-statText' }, h('span', { className: 'cw-statLabel' }, t('stats.all')), h('span', { className: 'cw-statValue' }, String(data.total)))),
@@ -1060,7 +1168,10 @@ window.__ModuleLoader__.load({
           h('div', { className: 'cw-statText' }, h('span', { className: 'cw-statLabel' }, t('stats.user')), h('span', { className: 'cw-statValue' }, String(data.userCount)))),
         h('div', { className: 'cw-stat' },
           h('div', { className: 'cw-statIcon cw-statIconBrand' }, h(Icon, { name: 'sparkles', size: 17 })),
-          h('div', { className: 'cw-statText' }, h('span', { className: 'cw-statLabel' }, t('stats.model')), h('span', { className: 'cw-statValue' }, String(data.modelCount))))) : null
+          h('div', { className: 'cw-statText' }, h('span', { className: 'cw-statLabel' }, t('stats.model')), h('span', { className: 'cw-statValue' }, String(data.modelCount)))),
+        data.wordCount ? h('div', { className: 'cw-stat' },
+          h('div', { className: 'cw-statIcon' }, h(Icon, { name: 'doc', size: 17 })),
+          h('div', { className: 'cw-statText' }, h('span', { className: 'cw-statLabel' }, t('source.word')), h('span', { className: 'cw-statValue' }, String(data.wordCount)))) : null) : null
 
       return h('div', { className: 'cw-root', ref: rootRef, 'data-workbench-root': 'true' },
         h('style', null, STYLE),
@@ -1078,7 +1189,12 @@ window.__ModuleLoader__.load({
           order: 30,
           label: () => t('tab.label'),
           locale: NS,
-          inject: () => ({ locale: ctx.locale, translate: t }),
+          inject: () => ({ locale: ctx.locale, translate: t,
+            openWordPdf: address => {
+              const sidebar = ctx.get?.('sidebarRight')
+              return sidebar ? sidebar.openResource(address, { kind: 'text' }) : false
+            },
+          }),
         }, WorkbenchView))
       },
     }

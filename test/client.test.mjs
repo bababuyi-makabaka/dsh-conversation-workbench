@@ -68,6 +68,11 @@ test('client registers a Workbench conversation view and balanced locale diction
   const injected = registration.options.inject()
   assert.equal(injected.locale, locale)
   assert.equal(typeof injected.translate, 'function')
+  const opened = []
+  assert.equal(injected.openWordPdf('unavailable'), false)
+  ctx.get = name => name === 'sidebarRight' ? { openResource: (address, options) => opened.push([address, options.kind]) } : undefined
+  injected.openWordPdf('dsh-resource://file/session/one/C:/report.pdf')
+  assert.deepEqual(opened, [['dsh-resource://file/session/one/C:/report.pdf', 'text']])
   assert.equal(typeof registration.component, 'function')
 
   assert.ok(dictionaries.zh && dictionaries.en)
@@ -95,4 +100,30 @@ test('client styles use only host theme tokens and no literal colors', async () 
   assert.equal(/\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch)\(/.test(css), false, 'no literal color functions')
   const withoutProperties = css.replace(/white-space/g, '')
   assert.equal(/\b(?:white|black|red|blue|green|gray|grey)\b/.test(withoutProperties), false, 'no named colors')
+})
+
+test('Word PDFs are optional, session-local, distinct from chat outputs and ordered by recency', async () => {
+  const source = await readFile(SOURCE_URL, 'utf8')
+  const helpers = source.slice(source.indexOf('function withWordPreviews('), source.indexOf('function findInGroups('))
+  const { withWordPreviews, wordAddress, assetUrl } = vm.runInNewContext(`${helpers}\n;({withWordPreviews, wordAddress, assetUrl})`, { URLSearchParams })
+  const history = { sessionId: 's1', userCount: 0, modelCount: 1, total: 1,
+    groups: [{ kind: 'model', items: [{ available: true, path: 'C:/docs/seen.pdf' }] }] }
+  const file = (name, createdAt) => ({ name, path: `C:\\docs\\${name}`, size: 30, createdAt })
+  const roster = { sessionId: 's1', files: [file('older.pdf', 12), file('SEEN.pdf', 12), file('稿 #1.pdf', 27),
+    file('older.pdf', 12), file('bad.txt', 0), file('../hidden.pdf', 0), { ...file('legacy.pdf', 0), legacy: true }] }
+  assert.equal(withWordPreviews(history, null, 's1'), history)
+  assert.equal(withWordPreviews(history, { ...roster, sessionId: 's2' }, 's1'), history)
+  assert.equal(withWordPreviews(history, roster, 's2'), null)
+  const next = withWordPreviews(history, roster, 's1')
+  assert.equal(next.total, 3)
+  assert.equal(next.wordCount, 2)
+  assert.equal(next.modelCount, 1)
+  assert.equal(next.groups[1], history.groups[0])
+  assert.equal(history.total, 1)
+  const [latest, older] = next.groups[0].items
+  assert.equal(latest.name, '稿 #1.pdf')
+  assert.equal(older.name, 'older.pdf')
+  assert.equal(latest.category, 'pdf')
+  assert.equal(wordAddress('s1', latest.path), 'dsh-resource://file/session/s1/C:/docs/%E7%A8%BF%20%231.pdf')
+  assert.equal(assetUrl('s1', latest, 'attachment'), 'api/word-revision.pdf?sessionId=s1&name=%E7%A8%BF+%231.pdf&disposition=attachment')
 })

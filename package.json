@@ -1,6 +1,6 @@
 {
   "name": "@local/conversation-workbench",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "A conversation workbench tab that organizes user-sent files and model-produced files by source and file type.",
   "type": "module",
@@ -20,7 +20,7 @@
     "README.md"
   ],
   "engines": {
-    "dsh": "^0.3.0-rc.4"
+    "dsh": ">=0.4.0-rc.1"
   },
   "dsh": {
     "bundle": {
